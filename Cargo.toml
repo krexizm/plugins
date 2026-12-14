@@ -1,0 +1,19 @@
+[package]
+name = "whos-watching"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", rev = "f5d3c13b336d0e002cf5079dc3b22d51c22dd738" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "z"
+strip = true
