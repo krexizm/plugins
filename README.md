@@ -22,7 +22,7 @@ Only the first 10 000 rows of a query are visible; member and user lists are lim
 - Sunbird's page `image` draws square corners, so avatars and guild icons are cropped to a circle through wsrv.nl (`mask=circle`) — requires internet access to wsrv.nl; banners stay square.
 - Field icons are Discord's own Mana SVG icons (`IconSpec::Mana`).
 - The guild context menu row is Desktop-only (Sunbird refuses guild menu rows on phones).
-- Sunbird has no image modal or user-profile popout API: pictures open in the system browser via **Open icon / Open banner / Open avatar** buttons, and user rows are not clickable.
+- Sunbird has no image modal or user-profile popout API: clicking a user's name (in Friends, Mutual Users, Blocked, Ignored, or the server owner) opens an in-app **Profile** view built from the cache (banner, round avatar, username, account created, joined server, roles, shared servers) with a **Back** button; the name button is the click target because page images cannot receive presses. Server pictures open in the system browser via **Open icon / Open banner / Open avatar** buttons.
 - Equicord requests uncached guild members over the gateway (`GUILD_MEMBERS_REQUEST`); Sunbird has no such call, so Friends / Blocked / Ignored only list members already in the cache.
 - "Channels" counts non-category cached channels.
 

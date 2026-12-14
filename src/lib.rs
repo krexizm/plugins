@@ -69,6 +69,7 @@ const OPEN_ICON: u32 = 0x20;
 const OPEN_BANNER: u32 = 0x21;
 const OPEN_OWNER: u32 = 0x22;
 const COPY_VANITY: u32 = 0x23;
+const BACK: u32 = 0x24;
 
 const TAB_COUNT: usize = 5;
 const TAB_INFO: usize = 0;
@@ -115,7 +116,7 @@ struct ServerInfo;
 #[sunbird_sdk::plugin(
    grants: [gateway],
    description: "Allows you to view info about a server, and see friends, blocked and ignored users in it",
-   version: "1.4.0",
+   version: "1.5.0",
    author: "krexizm",
    settings: Options
 )]
@@ -134,7 +135,7 @@ impl Plugin for ServerInfo {
             let old = MODAL.with_borrow_mut(Option::take);
             drop(old);
          },
-         Event::Press => press(tag),
+         Event::Press => press(tag).await,
          _ => {},
       }
    }
@@ -215,6 +216,16 @@ struct Server {
    roles:        u64,
 }
 
+/// A user's profile shown in place of the tab content, loaded from the cache.
+struct Profile {
+   user:    UserInfo,
+   banner:  Option<String>,
+   created: u64,
+   joined:  Option<u64>,
+   roles:   Vec<String>,
+   shared:  Vec<GuildRef>,
+}
+
 struct Modal {
    server:   Server,
    owner:    Option<UserInfo>,
@@ -224,6 +235,7 @@ struct Modal {
    mutual:   Vec<(UserInfo, Vec<GuildRef>)>,
    sorting:  Sorting,
    tab:      usize,
+   profile:  Option<Profile>,
    content:  Node,
    children: Vec<Node>,
    tabs:     Vec<Node>,
@@ -338,6 +350,7 @@ async fn open(id: u64) {
       mutual,
       sorting,
       tab: TAB_INFO,
+      profile: None,
       content,
       children: Vec::new(),
       tabs,
@@ -348,12 +361,19 @@ async fn open(id: u64) {
    drop(old);
 }
 
-fn press(tag: u32) {
+async fn press(tag: u32) {
    let user = USER_TAGS.with_borrow(|users| users.get(&tag).copied());
    if let Some(user) = user {
-      if open_url(&format!("https://discord.com/users/{user}")).is_err() {
-         toast("Could not open a browser for this profile");
-      }
+      open_profile(user).await;
+      return;
+   }
+   if tag == BACK {
+      MODAL.with_borrow_mut(|slot| {
+         if let Some(modal) = slot.as_mut() {
+            modal.profile = None;
+            modal.rebuild();
+         }
+      });
       return;
    }
    if (TAB_BASE as usize..TAB_BASE as usize + TAB_COUNT).contains(&(tag as usize)) {
@@ -405,10 +425,11 @@ impl Modal {
    }
 
    fn set_tab(&mut self, tab: usize) {
-      if tab >= TAB_COUNT || tab == self.tab {
+      if tab >= TAB_COUNT || (tab == self.tab && self.profile.is_none()) {
          return;
       }
       self.tab = tab;
+      self.profile = None;
       for (index, button) in self.tabs.iter().enumerate() {
          let _ = button.update(&Component::Button(tab_button(
             &self.tab_label(index),
@@ -429,22 +450,145 @@ impl Modal {
       self.rebuild();
    }
 
+   fn set_profile(&mut self, profile: Profile) {
+      self.profile = Some(profile);
+      self.rebuild();
+   }
+
    fn rebuild(&mut self) {
       USER_TAGS.with_borrow_mut(|users| users.clear());
       for child in self.children.drain(..) {
          self.content.remove(&child);
       }
       let mut out = Vec::new();
-      match self.tab {
-         TAB_INFO => self.info_tab(&mut out),
-         TAB_FRIENDS | TAB_BLOCKED | TAB_IGNORED => self.user_tab(&mut out),
-         TAB_MUTUAL => self.mutual_tab(&mut out),
-         _ => {},
+      if let Some(profile) = &self.profile {
+         self.profile_view(profile, &mut out);
+      } else {
+         match self.tab {
+            TAB_INFO => self.info_tab(&mut out),
+            TAB_FRIENDS | TAB_BLOCKED | TAB_IGNORED => self.user_tab(&mut out),
+            TAB_MUTUAL => self.mutual_tab(&mut out),
+            _ => {},
+         }
       }
       for child in &out {
          self.content.insert(child, None);
       }
       self.children = out;
+   }
+
+   fn profile_view(&self, profile: &Profile, out: &mut Vec<Node>) {
+      let user = &profile.user;
+      if let Some(top) = row_node() {
+         add_node(&top, ghost("Back", BACK));
+         add_node(&top, text_node("Profile", TextStyle::Muted));
+         out.push(top);
+      }
+      if let Some(hash) = profile.banner.as_deref() {
+         add(out, image_node(&banner_url(user.id, hash), 480, 270));
+      }
+      if let Some(header) = row_node() {
+         add_node(
+            &header,
+            image_node(&round_avatar(user.id, user.avatar.as_deref(), 256), 96, 96),
+         );
+         if let Some(titles) = node(
+            next_tag(),
+            Component::Column(stack(Space::Xs, Align::Start, false)),
+         ) {
+            add_node(&titles, text_node(&user.shown_name(), TextStyle::Heading));
+            if !user.username.is_empty() {
+               add_node(&titles, text_node(&format!("@{}", user.username), TextStyle::Muted));
+            }
+            header.insert(&titles, None);
+         }
+         out.push(header);
+      }
+      let joined = profile
+         .joined
+         .map(format_time)
+         .unwrap_or_else(|| "-".to_owned());
+      let mut fields = Vec::new();
+      self.field(
+         &mut fields,
+         "Star",
+         "User ID",
+         text_node(&user.id.to_string(), TextStyle::Body),
+      );
+      self.field(
+         &mut fields,
+         "Calendar",
+         "Account Created",
+         text_node(&format_time(profile.created), TextStyle::Body),
+      );
+      self.field(
+         &mut fields,
+         "Clock",
+         "Joined Server",
+         text_node(&joined, TextStyle::Body),
+      );
+      self.field(
+         &mut fields,
+         "Tags",
+         "Roles",
+         text_node(&profile.roles.len().to_string(), TextStyle::Body),
+      );
+      if let Some(grid) = node(
+         next_tag(),
+         Component::Scroll(Scroll {
+            max_height: None,
+            columns:    2,
+         }),
+      ) {
+         for field in &fields {
+            grid.insert(field, None);
+         }
+         out.push(grid);
+      }
+      if !profile.roles.is_empty() {
+         if let Some(block) = node(
+            next_tag(),
+            Component::Column(stack(Space::Xs, Align::Start, false)),
+         ) {
+            if let Some(head) = row_node() {
+               add_node(&head, icon_node("Tag"));
+               add_node(&head, text_node("Roles in this server", TextStyle::Label));
+               block.insert(&head, None);
+            }
+            add_node(&block, text_node(&profile.roles.join(", "), TextStyle::Body));
+            out.push(block);
+         }
+      }
+      if !profile.shared.is_empty() {
+         if let Some(block) = node(
+            next_tag(),
+            Component::Column(stack(Space::Xs, Align::Start, false)),
+         ) {
+            if let Some(head) = row_node() {
+               add_node(&head, icon_node("GlobeEarth"));
+               add_node(
+                  &head,
+                  text_node(
+                     &format!("Servers you share ({})", profile.shared.len()),
+                     TextStyle::Label,
+                  ),
+               );
+               block.insert(&head, None);
+            }
+            for guild in &profile.shared {
+               let Some(row) = row_node() else {
+                  continue;
+               };
+               match &guild.icon {
+                  Some(url) => add_node(&row, image_node(url, 20, 20)),
+                  None => add_node(&row, text_node(&acronym(&guild.name), TextStyle::Muted)),
+               }
+               add_node(&row, text_node(&guild.name, TextStyle::Body));
+               block.insert(&row, None);
+            }
+            out.push(block);
+         }
+      }
    }
 
    fn info_tab(&self, out: &mut Vec<Node>) {
@@ -611,7 +755,7 @@ fn user_row(user: &UserInfo) -> Option<Node> {
    Some(row)
 }
 
-/// The name as a ghost button that opens the user's profile in the browser.
+/// The name as a ghost button that opens the user's profile page in the app.
 fn profile_button(user: &UserInfo) -> Option<Node> {
    let tag = next_tag();
    USER_TAGS.with_borrow_mut(|users| {
@@ -1080,4 +1224,150 @@ async fn load_guilds() -> HashMap<u64, (String, Option<String>)> {
       guilds.insert(id, (name, text_of(&properties, "icon")));
    }
    guilds
+}
+
+async fn open_profile(uid: u64) {
+   let Some(guild) = MODAL.with_borrow(|slot| slot.as_ref().map(|modal| modal.server.id)) else {
+      return;
+   };
+   let Some(profile) = load_profile(guild, uid).await else {
+      toast("Could not read this profile");
+      return;
+   };
+   MODAL.with_borrow_mut(|slot| {
+      if let Some(modal) = slot.as_mut() {
+         modal.set_profile(profile);
+      }
+   });
+}
+
+async fn load_profile(guild: u64, uid: u64) -> Option<Profile> {
+   let user_text = rows(format!("SELECT v FROM users WHERE k = '{}'", key(uid)))
+      .await
+      .into_iter()
+      .next()?
+      .into_iter()
+      .next()?;
+   let user_doc = Value::parse(cell_text(&user_text)?)?;
+   let user = parse_user(&user_doc)?;
+   let banner = text_of(&user_doc, "banner").filter(|hash| !hash.is_empty());
+
+   let (joined, held) = match rows(format!(
+      "SELECT v FROM members WHERE k = '{}:{}'",
+      key(guild),
+      key(uid)
+   ))
+   .await
+   .into_iter()
+   .next()
+   .and_then(|row| row.into_iter().next())
+   .and_then(|cell| cell_text(&cell).and_then(Value::parse))
+   {
+      Some(member) => {
+         let joined = text_of(&member, "joined_at").and_then(|text| iso_ms(&text));
+         let held = member
+            .get("roles")
+            .map(|list| {
+               list.items()
+                  .iter()
+                  .filter_map(|role| role.text())
+                  .collect::<Vec<String>>()
+            })
+            .unwrap_or_default();
+         (joined, held)
+      },
+      None => (None, Vec::new()),
+   };
+
+   let mut roles = Vec::new();
+   if !held.is_empty() {
+      let guild_doc = rows(format!("SELECT v FROM guilds WHERE k = '{}'", key(guild)))
+         .await
+         .into_iter()
+         .next()
+         .and_then(|row| row.into_iter().next())
+         .and_then(|cell| cell_text(&cell).and_then(Value::parse));
+      if let Some(doc) = guild_doc {
+         let everyone = guild.to_string();
+         if let Some(list) = doc.get("roles") {
+            for role in list.items() {
+               let Some(id) = text_of(&role, "id") else {
+                  continue;
+               };
+               if id == everyone || !held.iter().any(|mine| *mine == id) {
+                  continue;
+               }
+               if let Some(name) = text_of(&role, "name") {
+                  roles.push(name);
+               }
+            }
+         }
+      }
+   }
+
+   let memberships = load_memberships().await;
+   let guilds = load_guilds().await;
+   let mut shared = Vec::new();
+   if let Some(in_guilds) = memberships.get(&uid) {
+      for gid in in_guilds {
+         if *gid == guild {
+            continue;
+         }
+         let Some((name, icon)) = guilds.get(gid) else {
+            continue;
+         };
+         shared.push(GuildRef {
+            name: name.clone(),
+            icon: icon
+               .as_deref()
+               .map(|hash| round(&icon_url(*gid, hash, 64), 64)),
+         });
+      }
+      shared.sort_by(|a, b| soft_cmp(&a.name, &b.name));
+   }
+
+   Some(Profile {
+      user,
+      banner,
+      created: (uid >> 22) + 1_420_070_400_000,
+      joined,
+      roles,
+      shared,
+   })
+}
+
+/// Milliseconds since the epoch from a Discord ISO timestamp, like
+/// `2026-12-12T10:14:15.610000+00:00`.
+fn iso_ms(text: &str) -> Option<u64> {
+   if text.len() < 19 {
+      return None;
+   }
+   let field = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+   let year = field(0..4)?;
+   let month = field(5..7)?;
+   let day = field(8..10)?;
+   let hour = field(11..13)?;
+   let minute = field(14..16)?;
+   let second = field(17..19)?;
+   let mut secs = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
+   let rest = text.get(19..).unwrap_or_default();
+   if let Some(sign) = rest.chars().next().filter(|c| *c == '+' || *c == '-') {
+      let offset = rest.get(1..6)?;
+      let oh = offset.get(0..2)?.parse::<i64>().ok()?;
+      let om = offset.get(3..5)?.parse::<i64>().ok()?;
+      let delta = oh * 3600 + om * 60;
+      secs -= if sign == '+' { delta } else { -delta };
+   }
+   u64::try_from(secs).ok().map(|secs| secs * 1000)
+}
+
+/// Howard Hinnant's days-from-civil: (y, m, d) to days since 1970-01-01.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+   let y = if month <= 2 { year - 1 } else { year };
+   let era = if y >= 0 { y } else { y - 399 } / 400;
+   let yoe = y - era * 400;
+   let mp = if month > 2 { month - 3 } else { month + 9 };
+   let doy = (153 * mp + 2) / 5 + day - 1;
+   let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+   era * 146_097 + doe - 719_468
 }
