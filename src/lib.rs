@@ -382,7 +382,7 @@ fn build_panel(shown: &[Shown]) -> Panel {
       (
          format!("Spectators ({})", shown.len()),
          summary_names(&names, 80),
-         Some(round_avatar(shown[0].user.id, shown[0].user.avatar.as_deref(), 64)),
+         Some(avatar_url(shown[0].user.id, shown[0].user.avatar.as_deref(), 64)),
       )
    };
    Panel {
