@@ -639,14 +639,12 @@ fn by_name(a: &UserInfo, b: &UserInfo, sorting: Sorting) -> Ordering {
    match sorting {
       Sorting::Username => soft_cmp(&a.username, &b.username),
       Sorting::DisplayName => {
-         let a_name = a.global_name.as_deref().unwrap_or("");
          let b_name = b.global_name.as_deref().unwrap_or(&b.username);
-         soft_cmp(a_name, b_name).then_with(|| {
-            soft_cmp(
-               &a.username,
-               b.global_name.as_deref().unwrap_or(&b.username),
-            )
-         })
+         let first = match a.global_name.as_deref() {
+            Some(name) => soft_cmp(name, b_name),
+            None => soft_cmp(&a.username, b_name),
+         };
+         first.then_with(|| soft_cmp(&a.username, b_name))
       },
       Sorting::Unsorted => Ordering::Equal,
    }
