@@ -22,13 +22,6 @@ fn main() {
    );
    assert_eq!(parse_stream_key("test:852892297661906993"), None);
    assert_eq!(parse_stream_key("guild:x:1:2"), None);
-
    assert_eq!(dedupe([3, 1, 3, 2, 1]), vec![3, 1, 2]);
-
-   let names = vec!["Alice".to_owned(), "Bob".to_owned(), "Cara".to_owned()];
-   assert_eq!(summary_names(&[], 50), "No spectators");
-   assert_eq!(summary_names(&names, 50), "Alice, Bob, Cara");
-   assert_eq!(summary_names(&names, 14), "Alice +2 more");
-   assert_eq!(summary_names(&["A very long display name".to_owned()], 12), "A very long…");
    println!("selfcheck ok");
 }

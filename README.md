@@ -5,8 +5,8 @@ Port of Equicord's `whosWatching` plugin to Sunbird's wasm plugin API.
 While you are live (Go Live / screenshare), it shows who is watching your stream:
 
 - **Beside your name** (member list and message headers): an eye icon and spectator count, e.g. `👁 2`.
-- **User panel above the account row**: first spectator's avatar, `Spectators (n)` (or `Who's Watching` when nobody is watching), the names, and a **View all** button.
-- **Who's Watching page** (View all, or right-click a message while live → **Who's Watching**): each spectator with a 40px round avatar and a clickable name button that opens an in-app **Profile** view (banner, avatar, user ID, account created, joined server, roles, shared servers) with a **Back** button.
+- **User panel above the account row**: `Spectators (n)` with the first spectator's avatar and a **View all** button.
+- **Who's Watching page** (View all, or right-click a message while live → **Who's Watching**): a wrapped facepile of 64px round spectator PFPs (no names), like Equicord's avatar summary.
 - Everything updates live as viewers join or leave.
 
 ## Where the data comes from
@@ -21,8 +21,8 @@ Sunbird's wasm UI has no slot in the screenshare / voice panel, no hover tooltip
 
 - No tooltip on the screenshare icon; the panel sits above the account row at the foot of the channel list instead.
 - Name decoration is the eye glyph plus count (text/glyph only — no avatars).
-- Spectator avatars are shown in the panel (first spectator only) and on the Who's Watching page (all spectators). Avatars themselves are passive; clicking the name next to an avatar opens the in-app profile, matching the Server Info plugin.
-- The profile view only includes join date/roles when you share a guild with the spectator (DM calls have no server).
+- Sunbird's page API draws images as passive elements and its buttons cannot take a custom image, so the PFPs on the Who's Watching page are display-only; clicking a PFP to open a profile is not possible in wasm.
+- The user panel API holds one image only, so the panel shows the first spectator's PFP; all PFPs are on the Who's Watching page.
 
 ## Permissions
 

@@ -1,25 +1,19 @@
 //! Who's Watching for Sunbird: port of Equicord's whosWatching to Sunbird's
-//! wasm API. Stream viewer ids come from the gateway's STREAM_CREATE /
-//! STREAM_UPDATE events; Sunbird has no hover/lens or voice-panel slot for
-//! clickable avatars, so spectators get a user panel above the account row, a
-//! count beside your name, and an in-app page with clickable avatars/names.
+//! wasm API. Viewer ids come from the gateway's STREAM_CREATE / STREAM_UPDATE
+//! events; spectators are drawn as a facepile of round PFPs in the user panel
+//! and on the Who's Watching page.
 
 mod pure;
 
-use std::{
-   cell::{
-      Cell,
-      RefCell,
-   },
-   cmp::Ordering,
-   collections::HashMap,
+use std::cell::{
+   Cell,
+   RefCell,
 };
 
 use exports::sunbird::plugin::ui_handler::Event;
 use pure::{
    dedupe,
    parse_stream_key,
-   summary_names,
 };
 use sunbird::plugin::{
    entities::Message,
@@ -49,8 +43,6 @@ use sunbird::plugin::{
    ui::{
       Action,
       Align,
-      Button,
-      ButtonStyle,
       Choice,
       Component,
       Decorator,
@@ -64,7 +56,6 @@ use sunbird::plugin::{
       PanelButton,
       Piece,
       Rendered,
-      Scroll,
       Space,
       Stack,
       Text,
@@ -82,7 +73,6 @@ use sunbird_sdk::Decoration;
 const MENU_TAG: u32 = 0;
 const ROOT_TAG: u32 = 1;
 const VIEW_TAG: u32 = 2;
-const BACK_TAG: u32 = 3;
 const STREAM_CREATE_TAG: u32 = 0x10;
 const STREAM_UPDATE_TAG: u32 = 0x11;
 const STREAM_DELETE_TAG: u32 = 0x12;
@@ -95,56 +85,19 @@ const EYE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24
 
 #[derive(Clone, Default)]
 struct UserInfo {
-   id:          u64,
-   username:    String,
-   global_name: Option<String>,
-   avatar:      Option<String>,
-}
-
-impl UserInfo {
-   fn shown_name(&self) -> String {
-      match &self.global_name {
-         Some(name) if !name.is_empty() => name.clone(),
-         _ if !self.username.is_empty() => self.username.clone(),
-         _ => format!("User {}", self.id),
-      }
-   }
-}
-
-struct Shown {
-   user: UserInfo,
-   name: String,
+   id:     u64,
+   avatar: Option<String>,
 }
 
 struct Stream {
    key:     String,
-   guild:   Option<u64>,
    viewers: Vec<u64>,
-}
-
-#[derive(Clone)]
-struct GuildRef {
-   name: String,
-   icon: Option<String>,
-}
-
-#[derive(Clone)]
-struct Profile {
-   user:    UserInfo,
-   banner:  Option<String>,
-   created: u64,
-   joined:  Option<u64>,
-   roles:   Vec<String>,
-   shared:  Vec<GuildRef>,
 }
 
 struct PageState {
    _mounted: Mounted,
    content:  Node,
    children: Vec<Node>,
-   profile:  Option<Profile>,
-   guild:    Option<u64>,
-   tags:     HashMap<u32, u64>,
 }
 
 impl PageState {
@@ -158,9 +111,7 @@ impl PageState {
       self.children = out;
    }
 
-   fn show_list(&mut self, active: bool, shown: &[Shown]) {
-      self.profile = None;
-      self.tags.clear();
+   fn show(&mut self, active: bool, users: &[UserInfo]) {
       let mut out = Vec::new();
       if !active {
          add(&mut out, text_node("Who's Watching", TextStyle::Heading));
@@ -168,48 +119,21 @@ impl PageState {
       } else {
          add(
             &mut out,
-            text_node(&format!("Spectators ({})", shown.len()), TextStyle::Heading),
+            text_node(&format!("Spectators ({})", users.len()), TextStyle::Heading),
          );
-         if shown.is_empty() {
+         if users.is_empty() {
             add(&mut out, text_node("No spectators yet.", TextStyle::Muted));
-         }
-         for person in shown {
-            let Some(row) = row_node() else {
-               continue;
-            };
-            let avatar = round_avatar(person.user.id, person.user.avatar.as_deref(), 80);
-            add_node(&row, image_node(&avatar, 40, 40));
-            let tag = next_tag();
-            self.tags.insert(tag, person.user.id);
-            add_node(
-               &row,
-               node(
-                  tag,
-                  Component::Button(Button {
-                     label:    person.name.clone(),
-                     icon:     None,
-                     style:    ButtonStyle::Ghost,
-                     active:   false,
-                     disabled: false,
-                  }),
-               ),
-            );
-            if !person.user.username.is_empty() {
-               add_node(
-                  &row,
-                  text_node(&format!("@{}", person.user.username), TextStyle::Muted),
-               );
+         } else if let Some(grid) = node(
+            next_tag(),
+            Component::Row(stack(Space::Sm, Align::Center, true)),
+         ) {
+            for user in users {
+               let avatar = round_avatar(user.id, user.avatar.as_deref(), 128);
+               add_node(&grid, image_node(&avatar, 64, 64));
             }
-            out.push(row);
+            out.push(grid);
          }
       }
-      self.rebuild(out);
-   }
-
-   fn show_profile(&mut self, profile: &Profile) {
-      self.tags.clear();
-      let mut out = Vec::new();
-      profile_view(profile, &mut out);
       self.rebuild(out);
    }
 }
@@ -231,16 +155,15 @@ thread_local! {
    static NEXT_TAG: Cell<u32> = const { Cell::new(0x100) };
 }
 
-fn snapshot() -> (bool, Option<u64>, Vec<u64>) {
+fn snapshot() -> (bool, Vec<u64>) {
    STATE.with_borrow(|state| {
       let active = state.stream.is_some() || state.self_stream;
-      let guild = state.stream.as_ref().and_then(|stream| stream.guild);
       let viewers = state
          .stream
          .as_ref()
          .map(|stream| stream.viewers.clone())
          .unwrap_or_default();
-      (active, guild, viewers)
+      (active, viewers)
    })
 }
 
@@ -319,11 +242,7 @@ fn apply_event(state: &mut State, tag: u32, json: &Value, me: Option<u64>) -> bo
             .stream
             .as_ref()
             .is_none_or(|old| old.key != key || old.viewers != viewers);
-         state.stream = Some(Stream {
-            key,
-            guild: parsed.guild,
-            viewers,
-         });
+         state.stream = Some(Stream { key, viewers });
          changed
       },
       STREAM_DELETE_TAG => {
@@ -374,15 +293,18 @@ fn apply_event(state: &mut State, tag: u32, json: &Value, me: Option<u64>) -> bo
    }
 }
 
-fn build_panel(shown: &[Shown]) -> Panel {
-   let (title, subtitle, image) = if shown.is_empty() {
-      ("Who's Watching".to_owned(), "No spectators yet".to_owned(), None)
-   } else {
-      let names: Vec<String> = shown.iter().map(|person| person.name.clone()).collect();
+fn build_panel(users: &[UserInfo]) -> Panel {
+   let (title, subtitle, image) = if users.is_empty() {
       (
-         format!("Spectators ({})", shown.len()),
-         summary_names(&names, 80),
-         Some(avatar_url(shown[0].user.id, shown[0].user.avatar.as_deref(), 64)),
+         "Spectators (0)".to_owned(),
+         "No spectators yet".to_owned(),
+         None,
+      )
+   } else {
+      (
+         format!("Spectators ({})", users.len()),
+         String::new(),
+         Some(avatar_url(users[0].id, users[0].avatar.as_deref(), 64)),
       )
    };
    Panel {
@@ -400,9 +322,9 @@ fn build_panel(shown: &[Shown]) -> Panel {
 }
 
 async fn refresh() {
-   let (active, guild, viewers) = snapshot();
-   let shown = if active {
-      load_shown(guild, &viewers).await
+   let (active, viewers) = snapshot();
+   let users = if active {
+      load_viewers(&viewers).await
    } else {
       Vec::new()
    };
@@ -416,7 +338,7 @@ async fn refresh() {
          decorator.invalidate(me);
       }
       if active {
-         let panel = build_panel(&shown);
+         let panel = build_panel(&users);
          if let Some(handle) = &state.panel {
             handle.update(Some(&panel));
          } else {
@@ -430,10 +352,7 @@ async fn refresh() {
          drop(old);
       }
       if let Some(page) = state.page.as_mut() {
-         if page.profile.is_none() {
-            page.guild = guild;
-            page.show_list(active, &shown);
-         }
+         page.show(active, &users);
       }
    });
    if let Some(err) = panel_error {
@@ -442,9 +361,9 @@ async fn refresh() {
 }
 
 async fn open_page_view() {
-   let (active, guild, viewers) = snapshot();
-   let shown = if active {
-      load_shown(guild, &viewers).await
+   let (active, viewers) = snapshot();
+   let users = if active {
+      load_viewers(&viewers).await
    } else {
       Vec::new()
    };
@@ -452,8 +371,7 @@ async fn open_page_view() {
       let Some(page) = state.page.as_mut() else {
          return false;
       };
-      page.guild = guild;
-      page.show_list(active, &shown);
+      page.show(active, &users);
       true
    });
    if existing {
@@ -484,54 +402,11 @@ async fn open_page_view() {
       _mounted: mounted,
       content,
       children: Vec::new(),
-      profile: None,
-      guild,
-      tags: HashMap::new(),
    };
-   page.show_list(active, &shown);
+   page.show(active, &users);
    STATE.with_borrow_mut(|state| {
       let old = state.page.replace(page);
       drop(old);
-   });
-}
-
-async fn press(tag: u32) {
-   if tag == VIEW_TAG {
-      open_page_view().await;
-      return;
-   }
-   let (active, guild, viewers) = snapshot();
-   if tag == BACK_TAG {
-      let shown = if active {
-         load_shown(guild, &viewers).await
-      } else {
-         Vec::new()
-      };
-      STATE.with_borrow_mut(|state| {
-         if let Some(page) = state.page.as_mut() {
-            page.guild = guild;
-            page.show_list(active, &shown);
-         }
-      });
-      return;
-   }
-   let Some(uid) = STATE.with_borrow(|state| {
-      state
-         .page
-         .as_ref()
-         .and_then(|page| page.tags.get(&tag).copied())
-   }) else {
-      return;
-   };
-   let Some(profile) = load_profile(guild, uid).await else {
-      toast("Could not read this profile");
-      return;
-   };
-   STATE.with_borrow_mut(|state| {
-      if let Some(page) = state.page.as_mut() {
-         page.show_profile(&profile);
-         page.profile = Some(profile);
-      }
    });
 }
 
@@ -539,8 +414,8 @@ struct WhosWatching;
 
 #[sunbird_sdk::plugin(
    grants: [gateway],
-   description: "Shows who is watching your stream: spectator count beside your name, a panel above your account, and a spectator page",
-   version: "1.0.0",
+   description: "Shows who is watching your stream: spectator PFPs in the user panel and on a Who's Watching page, plus a count beside your name",
+   version: "1.1.0",
    author: "krexizm"
 )]
 impl Plugin for WhosWatching {
@@ -648,345 +523,36 @@ impl Plugin for WhosWatching {
             let old = STATE.with_borrow_mut(|state| state.page.take());
             drop(old);
          },
-         Event::Press => press(tag).await,
+         Event::Press if tag == VIEW_TAG => open_page_view().await,
          _ => {},
       }
    }
 }
 
-async fn load_shown(guild: Option<u64>, viewers: &[u64]) -> Vec<Shown> {
+async fn load_viewers(viewers: &[u64]) -> Vec<UserInfo> {
    let mut out = Vec::with_capacity(viewers.len());
    for &uid in viewers {
       let user = load_user(uid).await.unwrap_or(UserInfo {
          id: uid,
          ..UserInfo::default()
       });
-      let nick = match guild {
-         Some(guild) => load_member_nick(guild, uid).await,
-         None => None,
-      };
-      let name = nick
-         .filter(|nick| !nick.is_empty())
-         .unwrap_or_else(|| user.shown_name());
-      out.push(Shown { user, name });
+      out.push(user);
    }
    out
 }
 
-async fn load_user_doc(uid: u64) -> Option<Value> {
+async fn load_user(uid: u64) -> Option<UserInfo> {
    let cell = rows(format!("SELECT v FROM users WHERE k = '{}'", key(uid)))
       .await
       .into_iter()
       .next()?
       .into_iter()
       .next()?;
-   Value::parse(cell_text(&cell)?)
-}
-
-async fn load_user(uid: u64) -> Option<UserInfo> {
-   let doc = load_user_doc(uid).await?;
-   parse_user(&doc)
-}
-
-async fn load_member_nick(guild: u64, uid: u64) -> Option<String> {
-   let cell = rows(format!(
-      "SELECT v FROM members WHERE k = '{}:{}'",
-      key(guild),
-      key(uid)
-   ))
-   .await
-   .into_iter()
-   .next()?
-   .into_iter()
-   .next()?;
    let doc = Value::parse(cell_text(&cell)?)?;
-   text_of(&doc, "nick")
-}
-
-async fn load_profile(guild: Option<u64>, uid: u64) -> Option<Profile> {
-   let doc = load_user_doc(uid).await?;
-   let user = parse_user(&doc)?;
-   let banner = text_of(&doc, "banner").filter(|hash| !hash.is_empty());
-
-   let (joined, held) = match guild {
-      Some(guild) => {
-         match rows(format!(
-            "SELECT v FROM members WHERE k = '{}:{}'",
-            key(guild),
-            key(uid)
-         ))
-         .await
-         .into_iter()
-         .next()
-         .and_then(|row| row.into_iter().next())
-         .and_then(|cell| cell_text(&cell).and_then(Value::parse))
-         {
-            Some(member) => {
-               let joined = text_of(&member, "joined_at").and_then(|text| iso_ms(&text));
-               let held = member
-                  .get("roles")
-                  .map(|list| {
-                     list.items()
-                        .iter()
-                        .filter_map(|role| role.text())
-                        .collect::<Vec<String>>()
-                  })
-                  .unwrap_or_default();
-               (joined, held)
-            },
-            None => (None, Vec::new()),
-         }
-      },
-      None => (None, Vec::new()),
-   };
-
-   let mut roles = Vec::new();
-   if let Some(guild) = guild
-      && !held.is_empty()
-   {
-      let guild_doc = rows(format!("SELECT v FROM guilds WHERE k = '{}'", key(guild)))
-         .await
-         .into_iter()
-         .next()
-         .and_then(|row| row.into_iter().next())
-         .and_then(|cell| cell_text(&cell).and_then(Value::parse));
-      if let Some(doc) = guild_doc {
-         let everyone = guild.to_string();
-         if let Some(list) = doc.get("roles") {
-            for role in list.items() {
-               let Some(id) = text_of(&role, "id") else {
-                  continue;
-               };
-               if id == everyone || !held.iter().any(|mine| *mine == id) {
-                  continue;
-               }
-               if let Some(name) = text_of(&role, "name") {
-                  roles.push(name);
-               }
-            }
-         }
-      }
-   }
-
-   let memberships = load_memberships().await;
-   let guilds = load_guilds().await;
-   let mut shared = Vec::new();
-   if let Some(in_guilds) = memberships.get(&uid) {
-      for gid in in_guilds {
-         if Some(*gid) == guild {
-            continue;
-         }
-         let Some((name, icon)) = guilds.get(gid) else {
-            continue;
-         };
-         shared.push(GuildRef {
-            name: name.clone(),
-            icon: icon
-               .as_deref()
-               .map(|hash| round(&icon_url(*gid, hash, 64), 64)),
-         });
-      }
-      shared.sort_by(|a, b| soft_cmp(&a.name, &b.name));
-   }
-
-   Some(Profile {
-      user,
-      banner,
-      created: (uid >> 22) + 1_420_070_400_000,
-      joined,
-      roles,
-      shared,
+   Some(UserInfo {
+      id:     number_of(&doc, "id")?,
+      avatar: text_of(&doc, "avatar"),
    })
-}
-
-fn profile_view(profile: &Profile, out: &mut Vec<Node>) {
-   let user = &profile.user;
-   if let Some(top) = row_node() {
-      add_node(&top, ghost("Back", BACK_TAG));
-      add_node(&top, text_node("Profile", TextStyle::Muted));
-      out.push(top);
-   }
-   if let Some(hash) = profile.banner.as_deref() {
-      add(out, image_node(&banner_url(user.id, hash), 480, 270));
-   }
-   if let Some(header) = row_node() {
-      add_node(
-         &header,
-         image_node(&round_avatar(user.id, user.avatar.as_deref(), 256), 96, 96),
-      );
-      if let Some(titles) = node(
-         next_tag(),
-         Component::Column(stack(Space::Xs, Align::Start, false)),
-      ) {
-         add_node(&titles, text_node(&user.shown_name(), TextStyle::Heading));
-         if !user.username.is_empty() {
-            add_node(&titles, text_node(&format!("@{}", user.username), TextStyle::Muted));
-         }
-         header.insert(&titles, None);
-      }
-      out.push(header);
-   }
-   let mut fields = Vec::new();
-   field(
-      &mut fields,
-      "Star",
-      "User ID",
-      text_node(&user.id.to_string(), TextStyle::Body),
-   );
-   field(
-      &mut fields,
-      "Calendar",
-      "Account Created",
-      text_node(&format_time(profile.created), TextStyle::Body),
-   );
-   if let Some(joined) = profile.joined {
-      field(
-         &mut fields,
-         "Clock",
-         "Joined Server",
-         text_node(&format_time(joined), TextStyle::Body),
-      );
-   }
-   if profile.joined.is_some() || !profile.roles.is_empty() {
-      field(
-         &mut fields,
-         "Tags",
-         "Roles",
-         text_node(&profile.roles.len().to_string(), TextStyle::Body),
-      );
-   }
-   if let Some(grid) = node(
-      next_tag(),
-      Component::Scroll(Scroll {
-         max_height: None,
-         columns:    2,
-      }),
-   ) {
-      for item in &fields {
-         grid.insert(item, None);
-      }
-      out.push(grid);
-   }
-   if !profile.roles.is_empty() {
-      if let Some(block) = node(
-         next_tag(),
-         Component::Column(stack(Space::Xs, Align::Start, false)),
-      ) {
-         if let Some(head) = row_node() {
-            add_node(&head, icon_node("Tag"));
-            add_node(&head, text_node("Roles in this server", TextStyle::Label));
-            block.insert(&head, None);
-         }
-         add_node(&block, text_node(&profile.roles.join(", "), TextStyle::Body));
-         out.push(block);
-      }
-   }
-   if !profile.shared.is_empty() {
-      if let Some(block) = node(
-         next_tag(),
-         Component::Column(stack(Space::Xs, Align::Start, false)),
-      ) {
-         if let Some(head) = row_node() {
-            add_node(&head, icon_node("GlobeEarth"));
-            add_node(
-               &head,
-               text_node(
-                  &format!("Servers you share ({})", profile.shared.len()),
-                  TextStyle::Label,
-               ),
-            );
-            block.insert(&head, None);
-         }
-         for guild in &profile.shared {
-            let Some(row) = row_node() else {
-               continue;
-            };
-            match &guild.icon {
-               Some(url) => add_node(&row, image_node(url, 20, 20)),
-               None => add_node(&row, text_node(&acronym(&guild.name), TextStyle::Muted)),
-            }
-            add_node(&row, text_node(&guild.name, TextStyle::Body));
-            block.insert(&row, None);
-         }
-         out.push(block);
-      }
-   }
-}
-
-fn field(out: &mut Vec<Node>, icon: &str, label: &str, value: Option<Node>) {
-   let Some(column) = node(
-      next_tag(),
-      Component::Column(stack(Space::Xs, Align::Start, false)),
-   ) else {
-      return;
-   };
-   let head = row_node();
-   if let Some(head) = &head {
-      add_node(head, icon_node(icon));
-      add_node(head, text_node(label, TextStyle::Label));
-      column.insert(head, None);
-   }
-   if let Some(value) = value {
-      column.insert(&value, None);
-   }
-   out.push(column);
-}
-
-fn soft_cmp(a: &str, b: &str) -> Ordering {
-   a.to_lowercase().cmp(&b.to_lowercase())
-}
-
-fn acronym(name: &str) -> String {
-   let words: Vec<&str> = name
-      .split(|c: char| !c.is_alphanumeric())
-      .filter(|word| !word.is_empty())
-      .collect();
-   match words.as_slice() {
-      [] => "?".to_owned(),
-      [only] => only.chars().take(2).flat_map(char::to_uppercase).collect(),
-      many => many
-         .iter()
-         .take(3)
-         .filter_map(|word| word.chars().next())
-         .flat_map(char::to_uppercase)
-         .collect(),
-   }
-}
-
-fn format_time(ms: u64) -> String {
-   let secs = (ms / 1000) as i64;
-   let days = secs.div_euclid(86_400);
-   let rem = secs.rem_euclid(86_400);
-   let (year, month, day) = civil_from_days(days);
-   format!(
-      "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-      rem / 3600,
-      (rem % 3600) / 60
-   )
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-   let z = days + 719_468;
-   let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-   let doe = z - era * 146_097;
-   let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-   let y = yoe + era * 400;
-   let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-   let mp = (5 * doy + 2) / 153;
-   let d = doy - (153 * mp + 2) / 5 + 1;
-   let m = if mp < 10 { mp + 3 } else { mp - 9 };
-   let year = if m <= 2 { y + 1 } else { y };
-   (year, m as u32, d as u32)
-}
-
-fn icon_url(guild: u64, hash: &str, size: u32) -> String {
-   let ext = if hash.starts_with("a_") { "gif" } else { "png" };
-   format!("https://cdn.discordapp.com/icons/{guild}/{hash}.{ext}?size={size}")
-}
-
-fn banner_url(id: u64, hash: &str) -> String {
-   let ext = if hash.starts_with("a_") { "gif" } else { "png" };
-   format!("https://cdn.discordapp.com/banners/{id}/{hash}.{ext}?size=1024")
 }
 
 fn avatar_url(user: u64, hash: Option<&str>, size: u32) -> String {
@@ -1024,10 +590,6 @@ fn round_avatar(user: u64, hash: Option<&str>, size: u32) -> String {
    round(&avatar_url(user, hash, size), size)
 }
 
-fn icon_node(name: &str) -> Option<Node> {
-   node(next_tag(), Component::Icon(Icon::Mana(name.to_owned())))
-}
-
 fn next_tag() -> u32 {
    NEXT_TAG.with(|next| {
       let tag = next.get();
@@ -1062,26 +624,6 @@ fn image_node(url: &str, width: u32, height: u32) -> Option<Node> {
          url: url.to_owned(),
          width,
          height,
-      }),
-   )
-}
-
-fn row_node() -> Option<Node> {
-   node(
-      next_tag(),
-      Component::Row(stack(Space::Sm, Align::Center, false)),
-   )
-}
-
-fn ghost(label: &str, tag: u32) -> Option<Node> {
-   node(
-      tag,
-      Component::Button(Button {
-         label: label.to_owned(),
-         icon: None,
-         style: ButtonStyle::Ghost,
-         active: false,
-         disabled: false,
       }),
    )
 }
@@ -1133,84 +675,4 @@ fn number_of(value: &Value, key: &str) -> Option<u64> {
       return u64::try_from(number).ok();
    }
    field.text().and_then(|text| text.parse().ok())
-}
-
-fn parse_user(value: &Value) -> Option<UserInfo> {
-   Some(UserInfo {
-      id:          number_of(value, "id")?,
-      username:    text_of(value, "username").unwrap_or_default(),
-      global_name: text_of(value, "global_name"),
-      avatar:      text_of(value, "avatar"),
-   })
-}
-
-async fn load_memberships() -> HashMap<u64, Vec<u64>> {
-   let mut memberships: HashMap<u64, Vec<u64>> = HashMap::new();
-   for row in rows("SELECT k FROM members".to_owned()).await {
-      let Some(key) = row.first().and_then(cell_text) else {
-         continue;
-      };
-      let Some((guild, user)) = key.split_once(':') else {
-         continue;
-      };
-      let (Ok(guild), Ok(user)) = (guild.parse::<u64>(), user.parse::<u64>()) else {
-         continue;
-      };
-      memberships.entry(user).or_default().push(guild);
-   }
-   memberships
-}
-
-async fn load_guilds() -> HashMap<u64, (String, Option<String>)> {
-   let mut guilds = HashMap::new();
-   for row in rows("SELECT v FROM guilds".to_owned()).await {
-      let Some(text) = row.first().and_then(cell_text) else {
-         continue;
-      };
-      let Some(document) = Value::parse(text) else {
-         continue;
-      };
-      let Some(properties) = document.get("properties") else {
-         continue;
-      };
-      let Some(id) = number_of(&properties, "id") else {
-         continue;
-      };
-      let name = text_of(&properties, "name").unwrap_or_else(|| format!("Server {id}"));
-      guilds.insert(id, (name, text_of(&properties, "icon")));
-   }
-   guilds
-}
-
-fn iso_ms(text: &str) -> Option<u64> {
-   if text.len() < 19 {
-      return None;
-   }
-   let field = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
-   let year = field(0..4)?;
-   let month = field(5..7)?;
-   let day = field(8..10)?;
-   let hour = field(11..13)?;
-   let minute = field(14..16)?;
-   let second = field(17..19)?;
-   let mut secs = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
-   let rest = text.get(19..).unwrap_or_default();
-   if let Some(sign) = rest.chars().next().filter(|c| *c == '+' || *c == '-') {
-      let offset = rest.get(1..6)?;
-      let oh = offset.get(0..2)?.parse::<i64>().ok()?;
-      let om = offset.get(3..5)?.parse::<i64>().ok()?;
-      let delta = oh * 3600 + om * 60;
-      secs -= if sign == '+' { delta } else { -delta };
-   }
-   u64::try_from(secs).ok().map(|secs| secs * 1000)
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-   let y = if month <= 2 { year - 1 } else { year };
-   let era = if y >= 0 { y } else { y - 399 } / 400;
-   let yoe = y - era * 400;
-   let mp = if month > 2 { month - 3 } else { month + 9 };
-   let doy = (153 * mp + 2) / 5 + day - 1;
-   let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-   era * 146_097 + doe - 719_468
 }
