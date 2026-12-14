@@ -105,6 +105,8 @@ thread_local! {
    static KEPT: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
    /// The open dialog, with the handles its buttons and tabs act on.
    static MODAL: RefCell<Option<Modal>> = const { RefCell::new(None) };
+   /// The user whose profile each name button opens, by tag.
+   static USER_TAGS: RefCell<HashMap<u32, u64>> = RefCell::new(HashMap::new());
    static NEXT_TAG: Cell<u32> = const { Cell::new(0x100) };
 }
 
@@ -113,7 +115,7 @@ struct ServerInfo;
 #[sunbird_sdk::plugin(
    grants: [gateway],
    description: "Allows you to view info about a server, and see friends, blocked and ignored users in it",
-   version: "1.1.0",
+   version: "1.3.0",
    author: "krexizm",
    settings: Options
 )]
@@ -347,6 +349,13 @@ async fn open(id: u64) {
 }
 
 fn press(tag: u32) {
+   let user = USER_TAGS.with_borrow(|users| users.get(&tag).copied());
+   if let Some(user) = user {
+      if open_url(&format!("https://discord.com/users/{user}")).is_err() {
+         toast("Could not open a browser for this profile");
+      }
+      return;
+   }
    if (TAB_BASE as usize..TAB_BASE as usize + TAB_COUNT).contains(&(tag as usize)) {
       let tab = (tag - TAB_BASE) as usize;
       MODAL.with_borrow_mut(|slot| {
@@ -421,6 +430,7 @@ impl Modal {
    }
 
    fn rebuild(&mut self) {
+      USER_TAGS.with_borrow_mut(|users| users.clear());
       for child in self.children.drain(..) {
          self.content.remove(&child);
       }
@@ -449,7 +459,7 @@ impl Modal {
             &row,
             image_node(&round_avatar(owner.id, owner.avatar.as_deref(), 64), 28, 28),
          );
-         add_node(&row, text_node(&owner.shown_name(), TextStyle::Body));
+         add_node(&row, profile_button(owner));
          add_node(&row, ghost("Open avatar", OPEN_OWNER));
          Some(row)
       });
@@ -503,7 +513,7 @@ impl Modal {
       );
       self.field(
          &mut fields,
-         "Boost",
+         "BoostGem",
          "Server Boosts",
          text_node(
             &format!("{} (Level {})", server.boosts, server.tier),
@@ -513,7 +523,7 @@ impl Modal {
       self.field(&mut fields, "Channel", "Channels", text_node(&channels, TextStyle::Body));
       self.field(
          &mut fields,
-         "Role",
+         "Tags",
          "Roles",
          text_node(&server.roles.to_string(), TextStyle::Body),
       );
@@ -588,7 +598,7 @@ impl Modal {
             &row,
             image_node(&round_avatar(user.id, user.avatar.as_deref(), 64), 24, 24),
          );
-         add_node(&row, text_node(&user.shown_name(), TextStyle::Body));
+         add_node(&row, profile_button(user));
          for guild in guilds.iter().take(3) {
             match &guild.icon {
                Some(url) => add_node(&row, image_node(url, 20, 20)),
@@ -609,8 +619,17 @@ fn user_row(user: &UserInfo) -> Option<Node> {
       &row,
       image_node(&round_avatar(user.id, user.avatar.as_deref(), 64), 24, 24),
    );
-   add_node(&row, text_node(&user.shown_name(), TextStyle::Body));
+   add_node(&row, profile_button(user));
    Some(row)
+}
+
+/// The name as a ghost button that opens the user's profile in the browser.
+fn profile_button(user: &UserInfo) -> Option<Node> {
+   let tag = next_tag();
+   USER_TAGS.with_borrow_mut(|users| {
+      users.insert(tag, user.id);
+   });
+   ghost(&user.shown_name(), tag)
 }
 
 fn build_header(root: &Node, server: &Server) {
