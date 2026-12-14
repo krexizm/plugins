@@ -115,7 +115,7 @@ struct ServerInfo;
 #[sunbird_sdk::plugin(
    grants: [gateway],
    description: "Allows you to view info about a server, and see friends, blocked and ignored users in it",
-   version: "1.3.0",
+   version: "1.4.0",
    author: "krexizm",
    settings: Options
 )]
@@ -449,9 +449,6 @@ impl Modal {
 
    fn info_tab(&self, out: &mut Vec<Node>) {
       let server = &self.server;
-      if let Some(hash) = server.banner.as_deref() {
-         add(out, image_node(&banner_url(server.id, hash), 480, 270));
-      }
 
       let owner = self.owner.as_ref().and_then(|owner| {
          let row = row_node()?;
@@ -540,15 +537,6 @@ impl Modal {
          }
          out.push(grid);
       }
-      if server.banner.is_some() {
-         let row = row_node();
-         if let Some(row) = &row {
-            if let Some(button) = ghost("Open banner", OPEN_BANNER) {
-               row.insert(&button, None);
-            }
-         }
-         add(out, row);
-      }
    }
 
    fn field(&self, out: &mut Vec<Node>, icon: &str, label: &str, value: Option<Node>) {
@@ -633,6 +621,9 @@ fn profile_button(user: &UserInfo) -> Option<Node> {
 }
 
 fn build_header(root: &Node, server: &Server) {
+   if let Some(hash) = server.banner.as_deref() {
+      add_node(root, image_node(&banner_url(server.id, hash), 480, 270));
+   }
    let Some(header) = row_node() else {
       return;
    };
@@ -656,9 +647,22 @@ fn build_header(root: &Node, server: &Server) {
          add_node(&titles, text_node(description, TextStyle::Muted));
       }
    }
-   if server.icon.is_some() {
-      if let Some(button) = ghost("Open icon", OPEN_ICON) {
-         titles.insert(&button, None);
+   if server.icon.is_some() || server.banner.is_some() {
+      let actions = row_node();
+      if let Some(actions) = &actions {
+         if server.icon.is_some() {
+            if let Some(button) = ghost("Open icon", OPEN_ICON) {
+               actions.insert(&button, None);
+            }
+         }
+         if server.banner.is_some() {
+            if let Some(button) = ghost("Open banner", OPEN_BANNER) {
+               actions.insert(&button, None);
+            }
+         }
+      }
+      if let Some(actions) = actions {
+         titles.insert(&actions, None);
       }
    }
    header.insert(&titles, None);
