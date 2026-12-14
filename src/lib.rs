@@ -29,7 +29,10 @@ use sunbird::plugin::{
       sql,
    },
    storage,
-   types::Place,
+   types::{
+      Icon,
+      Place,
+   },
    ui::{
       Action,
       Align,
@@ -42,6 +45,7 @@ use sunbird::plugin::{
       MessageAction,
       Mounted,
       Node,
+      Scroll,
       Space,
       Stack,
       Text,
@@ -109,7 +113,7 @@ struct ServerInfo;
 #[sunbird_sdk::plugin(
    grants: [gateway],
    description: "Allows you to view info about a server, and see friends, blocked and ignored users in it",
-   version: "1.0.0",
+   version: "1.1.0",
    author: "krexizm",
    settings: Options
 )]
@@ -181,7 +185,7 @@ impl UserInfo {
       match &self.global_name {
          Some(name) if !name.is_empty() => name.clone(),
          _ if !self.username.is_empty() => self.username.clone(),
-         _ => format!("<@{}>", self.id),
+         _ => format!("User {}", self.id),
       }
    }
 }
@@ -272,7 +276,9 @@ async fn open(id: u64) {
                let (name, icon) = guilds.get(gid)?;
                Some(GuildRef {
                   name: name.clone(),
-                  icon: icon.as_deref().map(|hash| icon_url(*gid, hash, 20)),
+                  icon: icon
+                     .as_deref()
+                     .map(|hash| round(&icon_url(*gid, hash, 64), 64)),
                })
             })
             .collect();
@@ -435,6 +441,96 @@ impl Modal {
       let server = &self.server;
       if let Some(hash) = server.banner.as_deref() {
          add(out, image_node(&banner_url(server.id, hash), 480, 270));
+      }
+
+      let owner = self.owner.as_ref().and_then(|owner| {
+         let row = row_node()?;
+         add_node(
+            &row,
+            image_node(&round_avatar(owner.id, owner.avatar.as_deref(), 64), 28, 28),
+         );
+         add_node(&row, text_node(&owner.shown_name(), TextStyle::Body));
+         add_node(&row, ghost("Open avatar", OPEN_OWNER));
+         Some(row)
+      });
+
+      let created = (server.id >> 22) + 1_420_070_400_000;
+      let joined = server
+         .joined_at
+         .map(|ms| format_time(ms))
+         .unwrap_or_else(|| "-".to_owned());
+      let vanity = match server.vanity.as_deref() {
+         Some(code) => ghost(&format!("discord.gg/{code}"), COPY_VANITY),
+         None => text_node("-", TextStyle::Body),
+      };
+      let locale = server.locale.clone().unwrap_or_else(|| "-".to_owned());
+      let verification = VERIFICATION
+         .get(server.verification as usize)
+         .copied()
+         .unwrap_or("?");
+      let channels = if server.channels == 0 {
+         "?".to_owned()
+      } else {
+         server.channels.to_string()
+      };
+
+      let mut fields = Vec::new();
+      self.field(&mut fields, "Crown", "Server Owner", owner);
+      self.field(
+         &mut fields,
+         "Calendar",
+         "Created At",
+         text_node(&format_time(created), TextStyle::Body),
+      );
+      self.field(
+         &mut fields,
+         "Clock",
+         "Joined At",
+         text_node(&joined, TextStyle::Body),
+      );
+      self.field(&mut fields, "Link", "Vanity Link", vanity);
+      self.field(
+         &mut fields,
+         "GlobeEarth",
+         "Preferred Locale",
+         text_node(&locale, TextStyle::Body),
+      );
+      self.field(
+         &mut fields,
+         "Shield",
+         "Verification Level",
+         text_node(verification, TextStyle::Body),
+      );
+      self.field(
+         &mut fields,
+         "Boost",
+         "Server Boosts",
+         text_node(
+            &format!("{} (Level {})", server.boosts, server.tier),
+            TextStyle::Body,
+         ),
+      );
+      self.field(&mut fields, "Channel", "Channels", text_node(&channels, TextStyle::Body));
+      self.field(
+         &mut fields,
+         "Role",
+         "Roles",
+         text_node(&server.roles.to_string(), TextStyle::Body),
+      );
+
+      if let Some(grid) = node(
+         next_tag(),
+         Component::Scroll(Scroll {
+            max_height: None,
+            columns:    2,
+         }),
+      ) {
+         for field in &fields {
+            grid.insert(field, None);
+         }
+         out.push(grid);
+      }
+      if server.banner.is_some() {
          let row = row_node();
          if let Some(row) = &row {
             if let Some(button) = ghost("Open banner", OPEN_BANNER) {
@@ -443,74 +539,21 @@ impl Modal {
          }
          add(out, row);
       }
-
-      let owner = self.owner.as_ref().and_then(|owner| {
-         let row = row_node()?;
-         add_node(&row, image_node(&avatar_url(owner.id, owner.avatar.as_deref(), 64), 32, 32));
-         add_node(&row, text_node(&format!("<@{}>", owner.id), TextStyle::Body));
-         add_node(&row, ghost("Open avatar", OPEN_OWNER));
-         Some(row)
-      });
-      self.field(out, "Server Owner", owner);
-
-      let created = (server.id >> 22) + 1_420_070_400_000;
-      self.field(out, "Created At", text_node(&format_time(created), TextStyle::Body));
-
-      let joined = server
-         .joined_at
-         .map(|ms| format_time(ms))
-         .unwrap_or_else(|| "-".to_owned());
-      self.field(out, "Joined At", text_node(&joined, TextStyle::Body));
-
-      let vanity = match server.vanity.as_deref() {
-         Some(code) => ghost(&format!("discord.gg/{code}"), COPY_VANITY),
-         None => text_node("-", TextStyle::Body),
-      };
-      self.field(out, "Vanity Link", vanity);
-
-      let locale = server.locale.clone().unwrap_or_else(|| "-".to_owned());
-      self.field(out, "Preferred Locale", text_node(&locale, TextStyle::Body));
-
-      let verification = VERIFICATION
-         .get(server.verification as usize)
-         .copied()
-         .unwrap_or("?");
-      self.field(
-         out,
-         "Verification Level",
-         text_node(verification, TextStyle::Body),
-      );
-
-      self.field(
-         out,
-         "Server Boosts",
-         text_node(
-            &format!("{} (Level {})", server.boosts, server.tier),
-            TextStyle::Body,
-         ),
-      );
-
-      let channels = if server.channels == 0 {
-         "?".to_owned()
-      } else {
-         server.channels.to_string()
-      };
-      self.field(out, "Channels", text_node(&channels, TextStyle::Body));
-      self.field(
-         out,
-         "Roles",
-         text_node(&server.roles.to_string(), TextStyle::Body),
-      );
    }
 
-   fn field(&self, out: &mut Vec<Node>, label: &str, value: Option<Node>) {
+   fn field(&self, out: &mut Vec<Node>, icon: &str, label: &str, value: Option<Node>) {
       let Some(column) = node(
          next_tag(),
          Component::Column(stack(Space::Xs, Align::Start, false)),
       ) else {
          return;
       };
-      add_node(&column, text_node(label, TextStyle::Label));
+      let head = row_node();
+      if let Some(head) = &head {
+         add_node(head, icon_node(icon));
+         add_node(head, text_node(label, TextStyle::Label));
+         column.insert(head, None);
+      }
       if let Some(value) = value {
          column.insert(&value, None);
       }
@@ -541,7 +584,10 @@ impl Modal {
          let Some(row) = row_node() else {
             continue;
          };
-         add_node(&row, image_node(&avatar_url(user.id, user.avatar.as_deref(), 64), 24, 24));
+         add_node(
+            &row,
+            image_node(&round_avatar(user.id, user.avatar.as_deref(), 64), 24, 24),
+         );
          add_node(&row, text_node(&user.shown_name(), TextStyle::Body));
          for guild in guilds.iter().take(3) {
             match &guild.icon {
@@ -559,7 +605,10 @@ impl Modal {
 
 fn user_row(user: &UserInfo) -> Option<Node> {
    let row = row_node()?;
-   add_node(&row, image_node(&avatar_url(user.id, user.avatar.as_deref(), 64), 24, 24));
+   add_node(
+      &row,
+      image_node(&round_avatar(user.id, user.avatar.as_deref(), 64), 24, 24),
+   );
    add_node(&row, text_node(&user.shown_name(), TextStyle::Body));
    Some(row)
 }
@@ -569,7 +618,10 @@ fn build_header(root: &Node, server: &Server) {
       return;
    };
    if let Some(hash) = server.icon.as_deref() {
-      add_node(&header, image_node(&icon_url(server.id, hash, 512), 64, 64));
+      add_node(
+         &header,
+         image_node(&round(&icon_url(server.id, hash, 128), 128), 64, 64),
+      );
    } else {
       add_node(&header, text_node(&acronym(&server.name), TextStyle::Heading));
    }
@@ -716,6 +768,35 @@ fn avatar_url(user: u64, hash: Option<&str>, size: u32) -> String {
       },
       None => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (user >> 22) % 6),
    }
+}
+
+/// Crops an image to a circle through wsrv.nl: the page `image` draws square corners.
+fn round(url: &str, size: u32) -> String {
+   format!(
+      "https://wsrv.nl/?url={}&w={size}&h={size}&fit=cover&mask=circle",
+      percent_encode(url)
+   )
+}
+
+fn percent_encode(url: &str) -> String {
+   let mut out = String::with_capacity(url.len() + 16);
+   for byte in url.bytes() {
+      match byte {
+         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+            out.push(char::from(byte));
+         },
+         _ => out.push_str(&format!("%{byte:02X}")),
+      }
+   }
+   out
+}
+
+fn round_avatar(user: u64, hash: Option<&str>, size: u32) -> String {
+   round(&avatar_url(user, hash, size), size)
+}
+
+fn icon_node(name: &str) -> Option<Node> {
+   node(next_tag(), Component::Icon(Icon::Mana(name.to_owned())))
 }
 
 fn next_tag() -> u32 {
